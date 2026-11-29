@@ -30,6 +30,7 @@ class Generic(Policy):
     name = "generic"
     hz = 15.0
     scale = 0.5
+    NEEDS_SPEC = True  # desk-reflex makes it as Generic(spec_path, ...) (reflex/run.py)
 
     def __init__(self, spec_path: str, debug_dir: str | None = None, dry: bool = False):
         super().__init__()

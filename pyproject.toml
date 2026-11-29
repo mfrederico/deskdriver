@@ -3,7 +3,7 @@ name = "deskdriver"
 version = "0.1.0"
 description = "Virtual mouse, keyboard and screen buffer for agents on a GNOME/Wayland desktop"
 requires-python = ">=3.12"
-dependencies = ["mcp>=2"]
+dependencies = ["mcp>=2", "python-xlib", "rapidocr-onnxruntime"]
 
 [project.scripts]
 desk = "deskdriver.cli:main"
@@ -11,7 +11,6 @@ deskd = "deskdriver.daemon:main"
 desk-mcp = "deskdriver.mcp_server:main"
 desk-reflex = "deskdriver.reflex.run:main"
 desk-watch = "deskdriver.reflex.watch:main"
-desk-strategist = "deskdriver.reflex.strategist:main"
 
 [build-system]
 requires = ["setuptools>=68"]

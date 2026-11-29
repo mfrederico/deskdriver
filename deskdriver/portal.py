@@ -60,6 +60,7 @@ class Portal:
         self.state = "init"
         self.on_closed = None
         self.clipboard = False          # True when the desktop granted clipboard access
+        self.devices = 0                # what the user allowed at Start: 1 keyboard | 2 pointer | 4 touch
         self._clip_text = ""
 
     # -- running things on the GLib thread ---------------------------------------------------
@@ -158,10 +159,15 @@ class Portal:
         if "restore_token" in r:
             self._save_token(str(r["restore_token"]))
         self.clipboard = bool(r.get("clipboard_enabled", False))
+        self.devices = int(r.get("devices", 0))            # 1 keyboard, 2 pointer, 4 touch: what the user allowed
+        if not self.devices & 3:
+            log.warning("input was NOT allowed (the Share dialog's 'Allow Remote Interaction' was off): "
+                        "screen only. `desk reconnect --forget` and switch it on")
         fd = self.call(lambda: self._iface(IFACE_SC).OpenPipeWireRemote(self.session, _opts()))
         self.pw_fd = fd.take()
         self.state = "ready"
-        log.info("session ready: stream %s logical %sx%s clipboard=%s", self.stream_id, *self.logical, self.clipboard)
+        log.info("session ready: stream %s logical %sx%s clipboard=%s input=%s", self.stream_id, *self.logical,
+                 self.clipboard, {0: "none", 1: "keyboard", 2: "pointer"}.get(self.devices & 3, "keyboard+pointer"))
 
     def close(self):
         if self.session is None:

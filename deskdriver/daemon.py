@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .auth import KEY_FILE, owner_key
+from .awake import KeepAwake
 from .keys import MODIFIERS, char_keysym, parse_combo, KEYCODES
 from .portal import Portal, PortalError
 from .screen import Screen
@@ -35,9 +36,14 @@ class StepError(Exception):
 
 
 class Desk:
-    def __init__(self, max_width: int, cursor: str, source: str):
+    def __init__(self, max_width: int, cursor: str, source: str, input_mode: str = "portal", xdisplay: str = "auto"):
         self.max_width = max_width
-        self.portal = Portal(cursor_mode=cursor, source_type=source)
+        self.portal_args = dict(cursor_mode=cursor, source_type=source)
+        self.portal = Portal(**self.portal_args)
+        self._reconnecting = threading.Lock()
+        self.input_mode = input_mode
+        self.xdisplay = xdisplay
+        self.xinput = None                 # gamescope mode: XTest into the game's own display
         self.portal.on_closed = self._reconnect
         self.screen: Screen | None = None
         self.input_lock = threading.Lock()
@@ -49,6 +55,23 @@ class Desk:
         self.last_step_ts = 0.0
         self.paused = False
         self.detections = {"t": 0, "frame": 0, "items": [], "source": None}
+        # while an agent holds the lease, keep the desktop from idling into a lock (a lock ends the screen share)
+        self.awake = KeepAwake() if os.environ.get("DESK_KEEP_AWAKE", "1") != "0" else None
+        if self.awake:
+            threading.Thread(target=self._awake_loop, name="keep-awake", daemon=True).start()
+
+    def _awake_loop(self):
+        while True:
+            try:
+                with self.lease_lock:
+                    held = self.lease if self.lease and self.lease["expires"] > time.time() else None
+                if held:
+                    self.awake.hold(f"{held['agent']} is driving ({held.get('note') or 'agent'})")
+                else:
+                    self.awake.let_go()
+            except Exception as e:  # noqa: BLE001
+                log.warning("keep-awake: %s", e)
+            time.sleep(5.0)
 
     # -- lifecycle ---------------------------------------------------------------------------
     def connect(self):
@@ -58,7 +81,12 @@ class Desk:
             self.screen = None
         try:
             self.portal.open()
-            self.screen = Screen(self.portal.pw_fd, self.portal.stream_id)
+            fit = None
+            if self.input_mode == "gamescope":
+                from .xinput import XInput
+                self.xinput = XInput(self.xdisplay)
+                fit = self.xinput.size        # the shared window shows the game scaled: give agents game pixels
+            self.screen = Screen(self.portal.pw_fd, self.portal.stream_id, fit=fit)
             if not self.screen.wait_first_frame(20):
                 raise PortalError("the screen stream sent no frame" + (f": {self.screen.error}" if self.screen.error else ""))
         except Exception as e:  # noqa: BLE001
@@ -67,12 +95,32 @@ class Desk:
             raise
 
     def _reconnect(self):
-        time.sleep(1)
+        """The share ended (a locked screen ends it, and the portal refuses a new one until unlock): keep trying,
+        every 10 s and then every 30 s. After two failures start over with a fresh portal connection, which is what
+        a restarted deskd does and what worked by hand."""
+        if not self._reconnecting.acquire(blocking=False):
+            return                                 # already at it
         try:
-            log.info("reconnecting")
-            self.connect()
-        except Exception:  # noqa: BLE001
-            pass
+            tries = 0
+            while True:
+                time.sleep(1 if tries == 0 else (10 if tries < 6 else 30))
+                tries += 1
+                try:
+                    if tries > 2:
+                        try:
+                            self.portal.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        self.portal = Portal(**self.portal_args)
+                        self.portal.on_closed = self._reconnect     # the portal calls it on a thread of its own
+                    log.info("reconnecting (try %d)", tries)
+                    self.connect()
+                    log.info("reconnected after %d tries", tries)
+                    return
+                except Exception as e:  # noqa: BLE001
+                    log.warning("reconnect try %d failed: %s", tries, e)
+        finally:
+            self._reconnecting.release()
 
     def quit(self):
         """Close the portal session and end the daemon (the tray's Quit, or SIGTERM)."""
@@ -96,9 +144,14 @@ class Desk:
         k = min(1.0, self.max_width / fw)
         return round(fw * k), round(fh * k), k
 
+    @property
+    def input(self):
+        """Where clicks and keys go: the portal's virtual devices, or the gamescope display."""
+        return self.xinput if self.input_mode == "gamescope" and self.xinput else self.portal
+
     def to_logical(self, x: float, y: float) -> tuple[float, float]:
         vw, vh, _ = self.view()
-        lw, lh = self.portal.logical
+        lw, lh = self.xinput.size if self.input_mode == "gamescope" and self.xinput else self.portal.logical
         if not lw or not lh:
             lw, lh = self.screen.size
         if not vw:
@@ -109,6 +162,8 @@ class Desk:
         vw, vh, k = self.view()
         return {
             "state": self.state(), "error": self.error,
+            "awake": ({"held": self.awake.held, "reason": self.awake.reason if self.awake.held else None,
+                       "error": self.awake.error} if self.awake else "off"), "input": ({"mode": "gamescope", "display": self.xinput.name, "keyboard": True, "pointer": True} if self.input_mode == "gamescope" and self.xinput else {"mode": "portal", "keyboard": bool(self.portal.devices & 1), "pointer": bool(self.portal.devices & 2)}),
             "screen": {"view": [vw, vh], "frame": list(self.screen.size) if self.screen else [0, 0],
                         "logical": list(self.portal.logical), "scale": k},
             "frames": self.screen.count if self.screen else 0,
@@ -181,14 +236,14 @@ class Desk:
 
     def _move(self, x, y):
         lx, ly = self.to_logical(x, y)
-        self.portal.move_abs(lx, ly)
+        self.input.move_abs(lx, ly)
         self.pointer = (round(x), round(y))
 
     def _click(self, button: str, count: int = 1, hold_ms: float = 25):
         for i in range(count):
-            self.portal.button(button, True)
+            self.input.button(button, True)
             time.sleep(hold_ms / 1000)
-            self.portal.button(button, False)
+            self.input.button(button, False)
             if i + 1 < count:
                 time.sleep(0.07)
 
@@ -200,14 +255,14 @@ class Desk:
         self.portal.set_clipboard(chunk)
         time.sleep(0.05)
         for kind, code in parse_combo("ctrl+v"):
-            self.portal.keycode(code, True)
+            self.input.keycode(code, True)
         for kind, code in reversed(parse_combo("ctrl+v")):
-            self.portal.keycode(code, False)
+            self.input.keycode(code, False)
         time.sleep(0.08)
 
     def _type_text(self, text: str, delay: float, method: str = "auto") -> dict:
         """Type what the keyboard layout can produce; paste the rest through the clipboard."""
-        p = self.portal
+        p = self.input
         pasted = dropped = typed = 0
         if method == "paste":
             runs = [(False, text)] if text else []
@@ -249,7 +304,7 @@ class Desk:
 
     def _step(self, s: dict) -> dict | None:
         do = (s.get("do") or "").lower()
-        p = self.portal
+        p = self.input
         if do in ("move", "hover"):
             self._move(self._num(s, "x"), self._num(s, "y"))
             time.sleep(0.02)
@@ -366,6 +421,42 @@ class Desk:
         return data, size
 
 
+OVERLAY_PAGE = """<!doctype html><meta charset=utf-8><title>deskdriver overlay</title>
+<style>body{margin:0;background:#000;color:#dfe5f1;font:14px system-ui;height:100vh;display:flex;flex-direction:column}
+header{padding:6px 12px;background:#141a26;display:flex;gap:16px;flex-wrap:wrap}b{color:#fff}
+#wrap{position:relative;flex:1;min-height:0}#wrap img,#wrap canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.k{display:inline-block;width:10px;height:10px;margin-right:4px;border-radius:2px}</style>
+<header><b id=why>waiting for a bot to post /detections</b><small id=age></small>
+<span><i class=k style=background:#ff4040></i>health bar</span><span><i class=k style=background:#38e26b></i>mover</span>
+<span><i class=k style=background:#ffd23f></i>probing</span><span><i class=k style=background:#ff3df0></i>target</span>
+<span><i class=k style=background:#8a8fa0></i>rejected</span><span><i class=k style=background:#4fc3ff></i>heading</span></header>
+<div id=wrap><img id=src src="/stream?fps=12&scale=0.5"><canvas id=ov></canvas></div>
+<script>
+const $=id=>document.getElementById(id),img=$('src'),cv=$('ov'),cx=cv.getContext('2d');let view=[1920,1080];
+fetch('/status').then(r=>r.json()).then(s=>{if(s.screen)view=s.screen.view});
+const COL={bar:'#ff4040',mover:'#38e26b',probe:'#ffd23f',target:'#ff3df0',rejected:'#8a8fa0',heading:'#4fc3ff',cursor:'#ffffff'};
+async function tick(){try{const d=await (await fetch('/detections')).json();
+const r=cv.getBoundingClientRect();cv.width=r.width;cv.height=r.height;
+const k=Math.min(r.width/view[0],r.height/view[1]),ox=(r.width-view[0]*k)/2,oy=(r.height-view[1]*k)/2;
+cx.clearRect(0,0,cv.width,cv.height);const stale=d.age_ms==null||d.age_ms>1500;
+$('why').textContent=d.text||(stale?'no bot posting':'');$('age').textContent=d.age_ms!=null?(d.source+' · '+d.age_ms+' ms ago'):'';
+if(stale)return;cx.lineWidth=2;cx.font='12px system-ui';
+for(const it of d.items||[]){const c=it.color||COL[it.label]||'#fff';cx.strokeStyle=c;cx.fillStyle=c;
+ const x=ox+it.x*k,y=oy+it.y*k,w=(it.w||0)*k,h=(it.h||0)*k;
+ if(it.label==='heading'){cx.beginPath();cx.moveTo(x,y);cx.lineTo(x+w,y+h);cx.stroke();cx.beginPath();cx.arc(x+w,y+h,4,0,7);cx.fill();}
+ else if(it.label==='probe'||it.label==='target'||it.label==='cursor'){cx.beginPath();cx.arc(x,y,it.label==='target'?18:12,0,7);cx.stroke();}
+ else if(it.label==='rejected'){cx.beginPath();cx.moveTo(x-6,y-6);cx.lineTo(x+6,y+6);cx.moveTo(x+6,y-6);cx.lineTo(x-6,y+6);cx.stroke();}
+ else cx.strokeRect(x,y,Math.max(w,3),Math.max(h,3));
+ if(it.text)cx.fillText(it.text,x,y-4);}
+}catch(e){$('why').textContent='deskd not reachable'}}
+setInterval(tick,100);
+// the MJPEG connection dies when deskd restarts and an <img> never retries: reconnect on error, and when the
+// daemon comes back after being unreachable
+let down=false;img.onerror=()=>setTimeout(()=>img.src='/stream?fps=12&scale=0.5&t='+Date.now(),1000);
+setInterval(async()=>{try{await fetch('/status');if(down){down=false;img.src='/stream?fps=12&scale=0.5&t='+Date.now();}}catch(e){down=true}},2000);
+</script>"""
+
+
 STATUS_PAGE = """<!doctype html><meta charset=utf-8><title>deskdriver</title>
 <style>body{margin:0;background:#0b0e14;color:#dfe5f1;font:15px system-ui;display:flex;flex-direction:column;height:100vh}
 header{display:flex;gap:18px;align-items:center;padding:10px 16px;background:#141a26;border-bottom:1px solid #26304a}
@@ -427,7 +518,7 @@ class Handler(BaseHTTPRequestHandler):
     key: str = ""      # the owner key (deskdriver/auth.py), set by main
     hosts: set = {"127.0.0.1", "localhost"}  # Host names deskd answers to (a page on another site cannot reach it by DNS)
     protocol_version = "HTTP/1.1"
-    PAGES = ("/", "/tfjs")  # HTML with no secrets in it; what they fetch needs the key (a cookie, from ?k=)
+    PAGES = ("/", "/overlay", "/tfjs")  # HTML with no secrets in it; what they fetch needs the key (a cookie, from ?k=)
 
     def _given_key(self) -> str:
         auth = self.headers.get("Authorization") or ""
@@ -511,7 +602,7 @@ class Handler(BaseHTTPRequestHandler):
             host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
             if host not in self.hosts:
                 return self._json({"ok": False, "error": "wrong host"}, 421)
-            return self._page({"/": STATUS_PAGE, "/tfjs": TFJS_PAGE}[u.path], q, u.path)
+            return self._page({"/": STATUS_PAGE, "/overlay": OVERLAY_PAGE, "/tfjs": TFJS_PAGE}[u.path], q, u.path)
         if not self._guard():
             return
         if u.path == "/status":
@@ -527,7 +618,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.desk.screen or self.desk.screen.frame is None:
                     raise StepError("no frame yet", 503)
                 frame, ts = self.desk.screen.snapshot()
-                step = {"1": 1, "0.5": 2, "0.25": 4}.get(q.get("scale", "0.5"), 2)
+                try:                              # "1", "1.0", "0.5", ".25" ... (string keys missed "1.0")
+                    step = {1.0: 1, 0.5: 2, 0.25: 4}.get(float(q.get("scale", "0.5")), 2)
+                except ValueError:
+                    step = 2
                 sub = frame[::step, ::step]
                 data = sub.tobytes()
                 self.send_response(200)
@@ -617,7 +711,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(items, list):
                     raise StepError("'items' must be a list of {label, score, x, y, w, h} in view pixels")
                 self.desk.detections = {"t": time.time(), "frame": int(body.get("frame", 0)), "items": items[:200],
-                                        "source": str(body.get("source", "tfjs"))[:40]}
+                                        "source": str(body.get("source", "tfjs"))[:40],
+                                        "text": str(body.get("text", ""))[:200]}
                 self._json({"ok": True, "n": len(items)})
             elif u.path == "/clipboard":
                 if "text" not in body:
@@ -653,6 +748,9 @@ def main(argv=None):
     ap.add_argument("--cursor", choices=["embedded", "hidden"], default=os.environ.get("DESK_CURSOR", "embedded"),
                     help="draw the pointer into screenshots or not")
     ap.add_argument("--source", choices=["monitor", "window", "any", "virtual"], default=os.environ.get("DESK_SOURCE", "monitor"))
+    ap.add_argument("--input", choices=["portal", "gamescope"], default=os.environ.get("DESK_INPUT", "portal"),
+                    help="gamescope: keys and clicks go to the game's own gamescope display (share its window as the source)")
+    ap.add_argument("--xdisplay", default=os.environ.get("DESK_XDISPLAY", "auto"), help="gamescope X display, e.g. :2")
     ap.add_argument("--forget", action="store_true", help="drop the saved permission and ask again")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args(argv)
@@ -661,7 +759,7 @@ def main(argv=None):
     if a.forget:
         Portal.forget_token()
 
-    desk = Desk(a.max_width, a.cursor, a.source)
+    desk = Desk(a.max_width, a.cursor, a.source, a.input, a.xdisplay)
     Handler.desk = desk
     Handler.key = owner_key(create=True)  # deskdriver/auth.py: made on the first start, 0600
     Handler.hosts = {"127.0.0.1", "localhost", a.host.lower()}

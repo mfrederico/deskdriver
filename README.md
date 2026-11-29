@@ -51,8 +51,8 @@ Options for the daemon: `desk start -- --max-width 1280 --cursor hidden --source
 deskd answers on 127.0.0.1, where every program on the computer can reach it, and so can a sandboxed agent whose
 sandbox shares the network. So every request but `GET /health` carries the **owner key**: deskd makes it on its first
 start in `~/.config/deskdriver/owner.key` (0600, readable only by you; `DESK_KEY` overrides it). Send it as
-`Authorization: Bearer <key>`. Everything in this package (the `desk` CLI, `desk-mcp`, `desk-reflex`, the strategist,
-the tray) sends it by itself. A page deskd serves (`/`, `/tfjs`) is opened once with `?k=<key>`: it keeps
+`Authorization: Bearer <key>`. Everything in this package (the `desk` CLI, `desk-mcp`, `desk-reflex`, its plugins,
+the tray) sends it by itself. A page deskd serves (`/`, `/overlay`, `/tfjs`) is opened once with `?k=<key>`: it keeps
 the key as a cookie and drops it from the address; the tray's **Open status page** does that. deskd also answers only to
 the Host names 127.0.0.1 and localhost, so a web page elsewhere cannot reach it by pointing a DNS name at 127.0.0.1.
 
@@ -118,11 +118,11 @@ actions: **Reconnect screen**, **Reconnect and ask again** (`desk reconnect --fo
 
 `desk-reflex` is a fast loop on top of the daemon: it reads raw frames from `/raw` (75 fps at half size), runs a
 small policy at 8 to 20 Hz, and drives keys and the mouse through the lease like any other agent. A policy is one
-file; the language model belongs above it (setting its parameters), never inside it.
+file; the language model belongs above it (setting its parameters), never inside it. Two policies come with
+deskdriver; the rest are plugins (below).
 
 ```sh
 desk-reflex comet --seconds 60 --debug /tmp/frames        # Comet Tag: flips when a rival or spoke is ahead on its lane
-desk-reflex arpg --seconds 120 --set flask=1 --dry        # click-to-move ARPG: attack health bars, flask when low, wander
 desk-reflex generic --spec specs/comet-tap.json           # any 2D game from a JSON spec: me / threats / goods / controls
 ```
 
@@ -130,6 +130,22 @@ desk-reflex generic --spec specs/comet-tap.json           # any 2D game from a J
 (`deskdriver/reflex/vision.py`) has colour masks (RGB and HSV), connected-component blobs, template matching, HUD
 bar fill, frame-difference motion and a position track with velocity, on OpenCV. Every policy refuses to act when
 its game is not on screen (the person may have alt-tabbed) and releases held keys when it stops.
+
+## Plugins
+
+A game's policy can live in a package of its own. `desk-reflex` finds policies in the entry-point group
+`deskdriver.policies`: the name is what `desk-reflex` takes, the value a `deskdriver.reflex.runner.Policy` subclass,
+made as `Cls(debug_dir=..., dry=..., **params)` from the `--set` values (a policy that reads a JSON spec says
+`NEEDS_SPEC = True` and is made as `Cls(spec_path, debug_dir=..., dry=...)`). A built-in name cannot be replaced.
+
+```toml
+[project.entry-points."deskdriver.policies"]
+mygame = "deskdriver_mygame.policy:MyGame"
+```
+
+Install it into deskdriver's own environment (`.venv/bin/pip install -e path/to/plugin`), and `desk-reflex mygame`
+runs it; `desk-reflex --help` lists what is installed. The Path of Exile 2 work (the click-to-move ARPG bot, its town
+trips, the strategist and the game-log reader) is such a plugin now, `deskdriver-poe2`, kept apart from deskdriver.
 
 **Two speeds.** The reflex policy is the body: combat, flasks, pickups, following the minimap, at 8 to 20 Hz, from
 colour and shape alone. A language model is the mind: every few seconds it reads a screenshot (quest tracker, map,

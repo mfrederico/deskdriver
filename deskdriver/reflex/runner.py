@@ -3,6 +3,7 @@ import logging
 import os
 import signal
 import time
+import urllib.error
 
 from .control import Desk
 from .vision import Frames
@@ -61,15 +62,47 @@ def run(policy: Policy, seconds: float = 60, base: str = "http://127.0.0.1:7777"
     ticks = 0
     late = 0
     last_log = t0
+    last_lease = time.time()
     try:
-        view.frame = frames.grab()
+        while True:                               # the screen may be down (a locked desktop): wait for it
+            try:
+                view.frame = frames.grab()
+                break
+            except (urllib.error.URLError, OSError, ValueError) as e:
+                if stopping["now"] or time.time() - t0 > seconds:
+                    raise
+                log.warning("no frames yet (%s): waiting", e)
+                time.sleep(5.0)
         view.t = 0.0
         policy.start(view)
         while not policy.done and not stopping["now"] and time.time() - t0 < seconds:
             if stop_file and os.path.exists(stop_file):
                 break
             tick_start = time.time()
-            view.frame = frames.grab()
+            try:
+                view.frame = frames.grab()
+            except (urllib.error.URLError, OSError, ValueError) as e:
+                # the screen share dropped (a locked screen ends it; deskd 503s until it is back): wait, do not die
+                if not getattr(view, "blind_since", None):
+                    view.blind_since = time.time()
+                    log.warning("no frames (%s): waiting for the screen to come back", e)
+                    try:
+                        desk.release_all()
+                    except Exception:  # noqa: BLE001
+                        pass
+                time.sleep(2.0)
+                continue
+            if getattr(view, "blind_since", None):
+                log.info("frames back after %.0fs", time.time() - view.blind_since)
+                view.blind_since = None
+                last_lease = 0.0                  # deskd may have restarted and forgotten our lease
+            if time.time() - last_lease > 60.0 and not getattr(policy, "paused", False):
+                # renew the lease: deskd keeps the desktop awake while one is held, and a restarted deskd has none
+                last_lease = time.time()
+                try:
+                    desk.lease(ttl=max(120, seconds - (time.time() - t0) + 30), note=f"reflex: {policy.name}")
+                except Exception as e:  # noqa: BLE001
+                    log.warning("lease renewal failed: %s", e)
             view.t = tick_start - t0
             view.tick = ticks
             policy.step(view)
