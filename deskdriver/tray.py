@@ -1,13 +1,14 @@
 """Tray icon in GNOME's top bar: is the desk off, ready, or being driven right now.
 
 Implements org.kde.StatusNotifierItem over D-Bus (what Ubuntu's AppIndicator extension shows), with the icon
-drawn as a pixmap so no icon theme is involved. Three looks:
-  off      grey pointer                 no portal session
-  ready    blue pointer                 session up, nobody driving
-  driving  orange pointer, pulsing dot  an agent holds the lease or just sent input
+drawn as a pixmap so no icon theme is involved: the VoidLux mark (deskdriver/icons/voidlux.png). Three looks:
+  off      the mark, grey and dimmed       no portal session
+  ready    the mark with a blue dot        session up, nobody driving
+  driving  the mark with an orange dot that pulses   an agent holds the lease or just sent input
 The tooltip names the agent and its note; a click opens the status page.
 """
 import logging
+import os
 import subprocess
 import threading
 import time
@@ -27,19 +28,29 @@ GUIDE = "DRIVING · xxxxxxxxxxxxxxxx"   # the widest label, so the panel reserve
 COLORS = {"off": (110, 110, 118), "ready": (79, 140, 255), "driving": (255, 159, 67)}
 
 
+MARK = os.path.join(os.path.dirname(__file__), "icons", "voidlux.png")
+_mark = None
+
+
 def _pixmap(state: str, pulse: bool) -> list:
-    """An ARGB32 (network byte order) pixmap of the pointer, as the SNI spec wants: [(w, h, bytes)]."""
+    """An ARGB32 (network byte order) pixmap of the VoidLux mark and the state's dot, as the SNI spec wants: [(w, h, bytes)]."""
+    global _mark
     s = SIZE * 4  # draw big, shrink for smooth edges
-    im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    c = COLORS[state]
-    k = s / 64
-    # a pointer that fills the box, so it reads at panel size
-    pts = [(10 * k, 4 * k), (10 * k, 50 * k), (22 * k, 39 * k), (31 * k, 60 * k), (41 * k, 55 * k), (32 * k, 35 * k), (48 * k, 35 * k)]
-    d.polygon(pts, fill=c + (255,), outline=(8, 10, 16, 255), width=max(1, int(3 * k)))
-    if state == "driving":
-        r = (10 if pulse else 7) * k
-        d.ellipse((52 * k - r, 12 * k - r, 52 * k + r, 12 * k + r), fill=(255, 220, 120, 255) if pulse else c + (255,))
+    if _mark is None:
+        _mark = Image.open(MARK).convert("RGBA").resize((s, s), Image.LANCZOS)
+    im = _mark.copy()
+    if state == "off":  # grey and dimmed: no session
+        grey = im.convert("LA").convert("RGBA")
+        grey.putalpha(im.getchannel("A").point(lambda a: a * 45 // 100))
+        im = grey
+    else:  # a dot at the lower right: blue ready, orange driving (bigger and lighter on the pulse)
+        d = ImageDraw.Draw(im)
+        k = s / 64
+        r = (13 if state == "driving" and pulse else 10) * k
+        cx, cy = 50 * k, 50 * k
+        fill = (255, 220, 120, 255) if state == "driving" and pulse else COLORS[state] + (255,)
+        d.ellipse((cx - r - 2 * k, cy - r - 2 * k, cx + r + 2 * k, cy + r + 2 * k), fill=(8, 10, 16, 255))
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
     im = im.resize((SIZE, SIZE), Image.LANCZOS)
     rgba = im.tobytes()
     argb = bytearray()

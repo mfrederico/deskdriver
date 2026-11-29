@@ -107,6 +107,10 @@ clients then answer "deskd is not reachable" until `desk start`). `desk stop` do
 `claude mcp remove desk` unregisters the MCP server from Claude Code altogether. The icon is drawn at 24px; `gsettings set org.gnome.shell.extensions.appindicator icon-size 24` makes the panel
 show tray icons at that size (it applies to every tray icon).
 
+The tray icon is the VoidLux mark (`deskdriver/icons/voidlux.png`): grey when there is no session, a blue dot when ready,
+an orange dot that pulses while an agent drives. For the dock, copy `deskdriver/icons/voidlux.svg` to
+`~/.local/share/icons/hicolor/scalable/apps/deskdriver.svg`.
+
 `deskdriver.desktop` (pinned to the Ubuntu dock) also shows what the daemon is doing through the Unity LauncherEntry
 API that Dash to Dock understands: a progress bar along the icon while an agent holds the input lease (time left),
 and a count badge with the steps executed while something is driving. Right-clicking the dock icon lists its desktop
