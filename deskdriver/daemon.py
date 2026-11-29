@@ -462,9 +462,11 @@ STATUS_PAGE = """<!doctype html><meta charset=utf-8><title>deskdriver</title>
 header{display:flex;gap:18px;align-items:center;padding:10px 16px;background:#141a26;border-bottom:1px solid #26304a}
 .dot{width:12px;height:12px;border-radius:50%;background:#555}.dot.on{background:#4f8cff;box-shadow:0 0 12px #4f8cff}
 .dot.drive{background:#ff9f43;box-shadow:0 0 14px #ff9f43}b{color:#fff}img{flex:1;min-height:0;object-fit:contain;background:#000}
-small{color:#8892a8}</style>
+small{color:#8892a8}#idle{flex:1;display:flex;align-items:center;justify-content:center;color:#8892a8;text-align:center;padding:20px}
+button{background:#26304a;color:#dfe5f1;border:1px solid #3a4766;border-radius:6px;padding:4px 10px;cursor:pointer}</style>
 <header><span class=dot id=dot></span><span id=state>connecting</span><span id=lease></span><span id=steps></span>
-<small id=age></small></header><img id=shot alt="">
+<small id=age></small><button id=show></button></header><img id=shot alt="" hidden>
+<div id=idle>Nobody is driving. The screen shows here while an agent drives.<br>(Shown while idle, it shows this page inside itself, a mirror; the button shows it anyway.)</div>
 <script>
 const $=id=>document.getElementById(id);let busy=false;
 async function tick(){try{const s=await (await fetch('/status')).json();
@@ -473,8 +475,11 @@ $('dot').className='dot '+(s.state!=='ready'?'':drive?'drive':'on');
 $('state').innerHTML=s.state==='ready'?'<b>ready</b> '+s.screen.view.join('x'):s.state;
 $('lease').innerHTML=s.lease?'driving: <b>'+s.lease.agent+'</b> '+(s.lease.note||'')+' ('+Math.round(s.lease.expires_in)+'s)':'idle';
 $('steps').textContent='steps '+s.steps;$('age').textContent=s.frame_age_ms!=null?'frame '+s.frame_age_ms+'ms ago':'';
-if(!busy&&s.state==='ready'){busy=true;const i=new Image();i.onload=()=>{$('shot').src=i.src;busy=false};i.onerror=()=>busy=false;
+const see=(drive||always)&&s.state==='ready';$('shot').hidden=!see;$('idle').hidden=see;
+if(see&&!busy){busy=true;const i=new Image();i.onload=()=>{$('shot').src=i.src;busy=false};i.onerror=()=>busy=false;
 i.src='/screenshot?format=jpeg&quality=70&scale=0.6&t='+Date.now();}}catch(e){$('state').textContent='deskd not reachable'}}
+let always=location.search.includes('live');const say=()=>$('show').textContent=always?'Show the screen only while driving':'Show the screen now';
+$('show').onclick=()=>{always=!always;say();tick()};say();
 if(location.search.includes('live')){$('shot').src='/stream?scale=0.6';busy=true;}
 setInterval(tick,700);tick();
 </script>"""
