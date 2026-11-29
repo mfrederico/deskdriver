@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 
+from .auth import owner_key
 from .client import DeskClient, DeskError
 
 STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")), "deskdriver")
@@ -155,7 +156,7 @@ def cmd_eyes(a, c):
     prof = os.path.join(STATE_DIR, "eyes-profile")
     cmd = ["google-chrome", "--headless=new", "--enable-logging=stderr", "--v=0", "--no-first-run", "--disable-extensions", "--mute-audio",
            "--user-data-dir=" + prof, "--window-size=1100,700", "--remote-allow-origins=*",
-           f"{c.base}/tfjs?quiet=1"]
+           f"{c.base}/tfjs?quiet=1&k={owner_key()}"]  # the page keeps the key as a cookie (deskdriver/auth.py)
     if a.cpu:
         cmd.insert(2, "--disable-gpu")
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=open(os.path.join(STATE_DIR, "eyes.log"), "ab"),

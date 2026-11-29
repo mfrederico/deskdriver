@@ -46,10 +46,25 @@ cd ~/development/deskdriver
 Options for the daemon: `desk start -- --max-width 1280 --cursor hidden --source window`. Log:
 `~/.local/state/deskdriver/deskd.log`. `desk reconnect --forget` asks GNOME again (e.g. to pick another monitor).
 
+## The key
+
+deskd answers on 127.0.0.1, where every program on the computer can reach it, and so can a sandboxed agent whose
+sandbox shares the network. So every request but `GET /health` carries the **owner key**: deskd makes it on its first
+start in `~/.config/deskdriver/owner.key` (0600, readable only by you; `DESK_KEY` overrides it). Send it as
+`Authorization: Bearer <key>`. Everything in this package (the `desk` CLI, `desk-mcp`, `desk-reflex`, the strategist,
+the tray) sends it by itself. A page deskd serves (`/`, `/tfjs`) is opened once with `?k=<key>`: it keeps
+the key as a cookie and drops it from the address; the tray's **Open status page** does that. deskd also answers only to
+the Host names 127.0.0.1 and localhost, so a web page elsewhere cannot reach it by pointing a DNS name at 127.0.0.1.
+
+```sh
+curl -H "Authorization: Bearer $(cat ~/.config/deskdriver/owner.key)" localhost:7777/status
+```
+
 ## HTTP API (127.0.0.1:7777)
 
 | call | what |
 |---|---|
+| `GET /health` | up or not, and the state; the one call that needs no key |
 | `GET /status` | state, screen sizes, pointer, lease holder |
 | `GET /screenshot?scale=0.5&region=x,y,w,h&format=jpeg&native=1` | image; headers `X-Desk-Image-Size`, `X-Desk-View-Size` |
 | `POST /step` `{"do":"click","x":10,"y":20,"agent":"a1"}` | one step |

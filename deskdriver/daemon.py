@@ -6,6 +6,8 @@ space of the screenshot the daemon hands out (the frame, downscaled to fit
 """
 import argparse
 import base64
+import hmac
+from http.cookies import SimpleCookie
 import json
 import logging
 import os
@@ -14,6 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from .auth import KEY_FILE, owner_key
 from .keys import MODIFIERS, char_keysym, parse_combo, KEYCODES
 from .portal import Portal, PortalError
 from .screen import Screen
@@ -421,7 +424,52 @@ async function loop(){
 # -- HTTP -----------------------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
     desk: Desk = None  # set by main
+    key: str = ""      # the owner key (deskdriver/auth.py), set by main
+    hosts: set = {"127.0.0.1", "localhost"}  # Host names deskd answers to (a page on another site cannot reach it by DNS)
     protocol_version = "HTTP/1.1"
+    PAGES = ("/", "/tfjs")  # HTML with no secrets in it; what they fetch needs the key (a cookie, from ?k=)
+
+    def _given_key(self) -> str:
+        auth = self.headers.get("Authorization") or ""
+        if auth.startswith("Bearer "):
+            return auth[7:].strip()
+        if self.headers.get("X-Desk-Key"):
+            return self.headers.get("X-Desk-Key").strip()
+        c = SimpleCookie(self.headers.get("Cookie") or "")
+        return c["desk_key"].value if "desk_key" in c else ""
+
+    def _ok_key(self, given: str) -> bool:
+        return bool(given) and bool(self.key) and hmac.compare_digest(given.encode(), self.key.encode())
+
+    def _guard(self) -> bool:
+        """True when the request may go on; otherwise the refusal is sent. A wrong Host is 421, a missing key 401."""
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        if host not in self.hosts:
+            self._json({"ok": False, "error": f"deskd answers only to {sorted(self.hosts)}, not to '{host}'"}, 421)
+            return False
+        if not self._ok_key(self._given_key()):
+            self._json({"ok": False, "error": f"deskd needs its key: send 'Authorization: Bearer <key>', the key in {KEY_FILE}"}, 401)
+            return False
+        return True
+
+    def _page(self, body_text: str, q: dict, path: str):
+        """A page deskd serves. Opened with ?k=<key>: a cookie is set and the address loses the key."""
+        if "k" in q:
+            if not self._ok_key(q["k"]):
+                return self._json({"ok": False, "error": "wrong key"}, 401)
+            rest = "&".join(f"{k}={v}" for k, v in q.items() if k != "k")
+            self.send_response(303)
+            self.send_header("Location", path + ("?" + rest if rest else ""))
+            self.send_header("Set-Cookie", f"desk_key={self.key}; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = body_text.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, fmt, *args):  # quieter
         log.debug("http " + fmt, *args)
@@ -457,29 +505,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
-        if u.path in ("/status", "/health"):
-            return self._run(lambda: self._json({"ok": True, **self.desk.status()}))
-        if u.path == "/":
-            body = STATUS_PAGE.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        if u.path == "/health":  # open: is deskd up, and nothing else
+            return self._run(lambda: self._json({"ok": True, "state": self.desk.state()}))
+        if u.path in self.PAGES:
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+            if host not in self.hosts:
+                return self._json({"ok": False, "error": "wrong host"}, 421)
+            return self._page({"/": STATUS_PAGE, "/tfjs": TFJS_PAGE}[u.path], q, u.path)
+        if not self._guard():
             return
+        if u.path == "/status":
+            return self._run(lambda: self._json({"ok": True, **self.desk.status()}))
         if u.path == "/clipboard":
             return self._run(lambda: self._json({"ok": True, "text": self.desk.portal.read_clipboard()}))
         if u.path == "/detections":
             return self._run(lambda: self._json({"ok": True, **self.desk.detections,
                                                  "age_ms": round((time.time() - self.desk.detections["t"]) * 1000) if self.desk.detections["t"] else None}))
-        if u.path == "/tfjs":
-            body = TFJS_PAGE.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
         if u.path == "/raw":
             # the latest frame as raw RGB bytes (no encoding), for reflex loops: ?scale=0.5|0.25|1
             def go():
@@ -546,6 +587,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": False, "error": "not found"}, 404)
 
     def do_POST(self):
+        if not self._guard():
+            return
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
 
@@ -591,6 +634,8 @@ class Handler(BaseHTTPRequestHandler):
         self._run(go)
 
     def do_DELETE(self):
+        if not self._guard():
+            return
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/lease":
@@ -618,6 +663,9 @@ def main(argv=None):
 
     desk = Desk(a.max_width, a.cursor, a.source)
     Handler.desk = desk
+    Handler.key = owner_key(create=True)  # deskdriver/auth.py: made on the first start, 0600
+    Handler.hosts = {"127.0.0.1", "localhost", a.host.lower()}
+    os.chmod(KEY_FILE, 0o600) if KEY_FILE.exists() else None
     Indicator(desk)
     Tray(desk)
     server = ThreadingHTTPServer((a.host, a.port), Handler)

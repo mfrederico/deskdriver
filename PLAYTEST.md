@@ -26,7 +26,7 @@ Start everything
    S=/tmp/poe-run; mkdir -p $S
    .venv/bin/desk-reflex arpg --seconds 900 --debug $S/run1 --set move=wasd --set wander_every=1.5 --set life_low=0.6
    Useful extras: `--set nav=fixed --set heading_deg=N` to force a direction for a while (screen angle, 0 = right,
-   90 = down). Stop with Ctrl-C; if killed hard, free the lease: `curl -X POST localhost:7777/release -d '{"agent":"reflex"}'`.
+   90 = down). Stop with Ctrl-C; if killed hard, free the lease: `curl -X POST localhost:7777/release -H "Authorization: Bearer $(cat ~/.config/deskdriver/owner.key)" -d '{"agent":"reflex"}'`.
 5. Watch the status line: BAG FULL means a strategist must sell/equip/drop; "game not on screen" means the game is
    not the front window.
 

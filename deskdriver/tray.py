@@ -246,7 +246,8 @@ class Tray:
 
     @staticmethod
     def _open():
-        subprocess.Popen(["xdg-open", "http://127.0.0.1:7777/"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        from .auth import owner_key  # the page sets its key cookie from ?k= and drops it from the address (deskdriver/auth.py)
+        subprocess.Popen(["xdg-open", "http://127.0.0.1:7777/?k=" + owner_key()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def menu_clicked(self, i):
         if i == ID_OPEN:
