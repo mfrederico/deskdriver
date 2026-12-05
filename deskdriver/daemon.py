@@ -533,6 +533,24 @@ setInterval(tick,700);tick();
 </script>"""
 
 
+LINKLOG_PAGE = """<!doctype html><meta charset=utf-8><title>VoidLux Link log</title>
+<style>body{margin:0;background:#0b0e14;color:#dfe5f1;font:14px system-ui}header{padding:10px 16px;background:#141a26;border-bottom:1px solid #26304a}
+h2{margin:0;font-size:16px}section{padding:10px 16px}section h3{margin:0 0 6px;font-size:14px;color:#c58aff}p{margin:4px 0;color:#aab3c8}
+pre{background:#05070b;border:1px solid #26304a;border-radius:6px;padding:10px;font:12px/1.45 ui-monospace,monospace;white-space:pre-wrap;max-height:70vh;overflow:auto;margin:6px 0 0}
+code{background:#141a26;padding:1px 5px;border-radius:4px}</style>
+<header><h2>VoidLux Link log</h2></header><div id=all>loading…</div>
+<script>
+const esc=t=>String(t??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));const stuck={};
+async function tick(){try{const j=await (await fetch('/link/log')).json();const all=document.getElementById('all');
+ if(!j.logs.length){all.innerHTML='<section><p>No VoidLux Link on this computer yet: link it from the <a href="/" style="color:#c58aff">deskdriver page</a>.</p></section>';return;}
+ for(const l of j.logs){let s=document.getElementById('s-'+l.name);if(!s){s=document.createElement('section');s.id='s-'+l.name;s.innerHTML='<h3></h3><p class=why></p><pre></pre>';if(all.textContent==='loading…')all.textContent='';all.appendChild(s);
+   s.querySelector('pre').addEventListener('scroll',e=>{const p=e.target;stuck[l.name]=p.scrollTop+p.clientHeight<p.scrollHeight-20;});}
+  s.querySelector('h3').textContent='VoidLux Link · '+l.name+' · '+l.state;s.querySelector('.why').innerHTML=l.note?esc(l.note):'<code>'+esc(l.path)+'</code>';
+  const pre=s.querySelector('pre');pre.hidden=!l.text;if(pre.textContent!==l.text){pre.textContent=l.text;if(!stuck[l.name])pre.scrollTop=1e9;}}
+}catch(e){document.getElementById('all').textContent='deskd is not reachable';}}
+tick();setInterval(tick,2000);
+</script>"""
+
 TFJS_PAGE = """<!doctype html><meta charset=utf-8><title>deskdriver · tfjs eyes</title>
 <style>body{margin:0;background:#0b0e14;color:#dfe5f1;font:14px system-ui}header{padding:8px 12px;background:#141a26}
 #wrap{position:relative;display:inline-block}canvas{position:absolute;left:0;top:0}img{display:block;max-width:100vw}</style>
@@ -571,7 +589,7 @@ class Handler(BaseHTTPRequestHandler):
     key: str = ""      # the owner key (deskdriver/auth.py), set by main
     hosts: set = {"127.0.0.1", "localhost"}  # Host names deskd answers to (a page on another site cannot reach it by DNS)
     protocol_version = "HTTP/1.1"
-    PAGES = ("/", "/overlay", "/tfjs")  # HTML with no secrets in it; what they fetch needs the key (a cookie, from ?k=)
+    PAGES = ("/", "/overlay", "/tfjs", "/linklog")  # HTML with no secrets in it; what they fetch needs the key (a cookie, from ?k=)
 
     def _given_key(self) -> str:
         auth = self.headers.get("Authorization") or ""
@@ -655,11 +673,13 @@ class Handler(BaseHTTPRequestHandler):
             host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
             if host not in self.hosts:
                 return self._json({"ok": False, "error": "wrong host"}, 421)
-            return self._page({"/": STATUS_PAGE, "/overlay": OVERLAY_PAGE, "/tfjs": TFJS_PAGE}[u.path], q, u.path)
+            return self._page({"/": STATUS_PAGE, "/overlay": OVERLAY_PAGE, "/tfjs": TFJS_PAGE, "/linklog": LINKLOG_PAGE}[u.path], q, u.path)
         if not self._guard():
             return
         if u.path == "/status":
             return self._run(lambda: self._json({"ok": True, **self.desk.status()}))
+        if u.path == "/link/log":
+            return self._run(lambda: self._json({"ok": True, "logs": self.desk.links.logs(int(q.get("lines", 400)))}))
         if u.path == "/link":
             return self._run(lambda: self._json({"ok": True, "link": self.desk.links.status(), "pairing": self.desk.links.pairing}))
         if u.path == "/clipboard":

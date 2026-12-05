@@ -357,6 +357,29 @@ class Links:
             p["ended"] = time.time()
             self.fresh()
 
+    def logs(self, lines: int = 400) -> list[dict]:
+        """Each link's log, its last lines, for deskd's /linklog page; for one started outside deskd (in a terminal), why there is
+        none here."""
+        out = []
+        for ln, st in zip(self.links, self.status()):
+            if not ln.managed and st["state"] == "stopped":
+                continue
+            text = ""
+            try:
+                text = "\n".join(ln.log_path.read_text(errors="replace").splitlines()[-max(1, min(lines, 5000)):])
+            except OSError:
+                pass
+            note = None
+            if st["run_by"] == "outside":
+                note = (f"This one was started outside deskdriver (pid {st['pid']}, probably in a terminal), so its output goes there. "
+                        "Stop it (Ctrl-C in that terminal) and deskdriver starts its own, with its log here.")
+                if text:
+                    note += " Below: the last log from when deskdriver ran it."
+            elif not text:
+                note = "Nothing logged yet: deskdriver has not run it." if st["state"] == "stopped" else "Nothing logged yet."
+            out.append({"name": ln.name, "state": st["state"], "path": str(ln.log_path), "text": ANSI.sub("", text), "note": note})
+        return out
+
     def start_all(self):
         for ln in self.links:
             ln.start()

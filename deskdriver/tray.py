@@ -330,10 +330,9 @@ class Tray:
             if ln and ln.get("server"):
                 self._xdg(ln["server"].rstrip("/") + (f"/studio/open/{ln['game']}" if ln.get("game") else "/link"))
             return
-        if i == ID_LINK_LOG:
-            ln = self.link_summary()
-            if ln:
-                self._xdg(ln["log"])
+        if i == ID_LINK_LOG:  # deskd's page: the log when deskd runs it, or where the output is when it does not
+            from .auth import owner_key
+            self._xdg("http://127.0.0.1:7777/linklog?k=" + owner_key())
             return
         if i == ID_OPEN:
             self._open()
