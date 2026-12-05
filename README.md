@@ -122,8 +122,9 @@ running when deskd starts (in a terminal) is left alone and watched; if it ends,
 watches. Its output goes to `~/.local/state/deskdriver/link-<name>.log`.
 
 The link says what it is doing in `<folder>/live.json` (VoidLux Link 0.1.8 on; an older one shows as "running"), and the
-tray shows it as a second dot at the upper left of the icon: green connected and waiting for a build, purple pulsing
-while it builds (the label then reads `BUILDING · <game>`), red when VoidLux cannot be reached, amber while it starts, none
+tray shows it as a second dot at the upper left of the icon: green connected and waiting for a build, purple
+while it builds, blinking while the builder works (a tool runs: Blender, a Godot export, a playtest; or it did something
+in the last 4 s) with the label naming it (`BUILDING · Blender`), still while it thinks, red when VoidLux cannot be reached, amber while it starts, none
 when stopped. The menu gets its own lines: the link's status, **Start/Stop VoidLux Link**, **Open <game> in the Studio**
 (or the VoidLux Link page) and **Show VoidLux Link log** (deskd's `/linklog` page: the log while deskd runs the link; for one started in a terminal, where its output is). `/status` carries it as `link` (one entry per folder), and the
 status page shows it in its header.
