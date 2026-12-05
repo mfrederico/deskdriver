@@ -46,6 +46,14 @@ def _iso_age(s) -> float:
         return 1e9
 
 
+def _version() -> str:
+    try:
+        from importlib.metadata import version
+        return version("deskdriver")
+    except Exception:  # noqa: BLE001
+        return "dev"
+
+
 def _daemon_pids() -> dict:
     """Running `voidlux-link.mjs run` processes of this user, by the config folder each uses (its VOIDLUX_LINK_HOME, else the
     default): how an older daemon, without live.json, is seen, so deskd never starts a second one for the same folder."""
@@ -149,6 +157,7 @@ class Link:
         logf.flush()
         env = _path_with_tools(dict(os.environ))
         env["VOIDLUX_LINK_HOME"] = str(self.home)
+        env["VOIDLUX_LINK_VIA"] = "deskdriver " + _version()  # told to VoidLux with each poll: /link shows "through deskdriver"
         # its own session: Ctrl-C on deskd's terminal is not the daemon's, deskd decides when it stops
         self.proc = subprocess.Popen(["bash", str(self.start_sh)], stdout=logf, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, env=env, start_new_session=True)
