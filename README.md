@@ -111,6 +111,23 @@ The tray icon is the VoidLux mark (`deskdriver/icons/voidlux.png`): grey when th
 an orange dot that pulses while an agent drives. For the dock, copy `deskdriver/icons/voidlux.svg` to
 `~/.local/share/icons/hicolor/scalable/apps/deskdriver.svg`.
 
+### VoidLux Link
+
+deskd also runs **VoidLux Link**, the daemon that builds VoidLux games on this computer (set up with
+`curl -fsSL https://voidlux.com/link/setup | bash -s -- CODE`; see deskdriver/link.py). Every link folder
+`~/.config/voidlux-link*/` that has a `start.sh` is started with deskd, started again when it dies (a few seconds after a
+long run, slower after quick failures, given up after five quick ones in a row or when it says it is not paired) and
+stopped with deskd: the tray's Quit and `desk stop` give a running build the time to send its work back. One already
+running when deskd starts (in a terminal) is left alone and watched; if it ends, deskd starts its own. `DESK_LINK=0` only
+watches. Its output goes to `~/.local/state/deskdriver/link-<name>.log`.
+
+The link says what it is doing in `<folder>/live.json` (VoidLux Link 0.1.8 on; an older one shows as "running"), and the
+tray shows it as a second dot at the upper left of the icon: green connected and waiting for a build, purple pulsing
+while it builds (the label then reads `BUILDING · <game>`), red when VoidLux cannot be reached, amber while it starts, none
+when stopped. The menu gets its own lines: the link's status, **Start/Stop VoidLux Link**, **Open <game> in the Studio**
+(or the VoidLux Link page) and **Show VoidLux Link log**. `/status` carries it as `link` (one entry per folder), and the
+status page shows it in its header.
+
 `deskdriver.desktop` (pinned to the Ubuntu dock) also shows what the daemon is doing through the Unity LauncherEntry
 API that Dash to Dock understands: a progress bar along the icon while an agent holds the input lease (time left),
 and a count badge with the steps executed while something is driving. Right-clicking the dock icon lists its desktop

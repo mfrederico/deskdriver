@@ -5,6 +5,10 @@ drawn as a pixmap so no icon theme is involved: the VoidLux mark (deskdriver/ico
   off      the mark, grey and dimmed       no portal session
   ready    the mark with a blue dot        session up, nobody driving
   driving  the mark with an orange dot that pulses   an agent holds the lease or just sent input
+VoidLux Link (deskdriver/link.py), when this computer has one, is a second dot at the upper left: green connected and
+waiting for a build, purple pulsing while it builds (the label beside the icon then names the game), red when VoidLux cannot
+be reached, amber while it starts, none when it is stopped. Its own lines in the menu start and stop it, open the game it builds
+in the Studio, and show its log.
 The tooltip names the agent and its note; a click opens the status page.
 """
 import logging
@@ -26,13 +30,15 @@ SIZE = 24
 GUIDE = "DRIVING · xxxxxxxxxxxxxxxx"   # the widest label, so the panel reserves the room once
 
 COLORS = {"off": (110, 110, 118), "ready": (79, 140, 255), "driving": (255, 159, 67)}
+LINK_COLORS = {"waiting": (64, 200, 120), "running": (64, 200, 120), "building": (197, 138, 255), "offline": (255, 72, 88),
+               "starting": (255, 200, 60)}
 
 
 MARK = os.path.join(os.path.dirname(__file__), "icons", "voidlux.png")
 _mark = None
 
 
-def _pixmap(state: str, pulse: bool) -> list:
+def _pixmap(state: str, pulse: bool, link: str | None = None) -> list:
     """An ARGB32 (network byte order) pixmap of the VoidLux mark and the state's dot, as the SNI spec wants: [(w, h, bytes)]."""
     global _mark
     s = SIZE * 4  # draw big, shrink for smooth edges
@@ -51,6 +57,14 @@ def _pixmap(state: str, pulse: bool) -> list:
         fill = (255, 220, 120, 255) if state == "driving" and pulse else COLORS[state] + (255,)
         d.ellipse((cx - r - 2 * k, cy - r - 2 * k, cx + r + 2 * k, cy + r + 2 * k), fill=(8, 10, 16, 255))
         d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
+    if link in LINK_COLORS:  # VoidLux Link: a dot at the upper left (purple and bigger on the pulse while it builds)
+        d = ImageDraw.Draw(im)
+        k = s / 64
+        r = (12 if link == "building" and pulse else 9) * k
+        cx, cy = 13 * k, 13 * k
+        fill = (230, 200, 255, 255) if link == "building" and pulse else LINK_COLORS[link] + (255,)
+        d.ellipse((cx - r - 2 * k, cy - r - 2 * k, cx + r + 2 * k, cy + r + 2 * k), fill=(8, 10, 16, 255))
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
     im = im.resize((SIZE, SIZE), Image.LANCZOS)
     rgba = im.tobytes()
     argb = bytearray()
@@ -63,6 +77,7 @@ def _pixmap(state: str, pulse: bool) -> list:
 MENU = "com.canonical.dbusmenu"
 MENU_PATH = "/MenuBar"
 ID_STATUS, ID_OPEN, ID_PAUSE, ID_SEP, ID_QUIT, ID_RECONNECT = 1, 2, 3, 4, 5, 6
+ID_LINK_STATUS, ID_LINK_TOGGLE, ID_LINK_OPEN, ID_LINK_LOG, ID_SEP2 = 7, 8, 9, 10, 11
 
 
 class Menu(dbus.service.Object):
@@ -83,8 +98,17 @@ class Menu(dbus.service.Object):
                     "toggle-state": 1 if self.tray.desk.paused else 0}
         if i == ID_RECONNECT:
             return {"label": "Reconnect screen" if self.tray.desk.state() == "ready" else "Reconnect screen (desk off)"}
-        if i == ID_SEP:
+        if i in (ID_SEP, ID_SEP2):
             return {"type": "separator"}
+        if i == ID_LINK_STATUS:
+            return {"label": self.tray.link_label, "enabled": False}
+        if i == ID_LINK_TOGGLE:
+            return {"label": "Stop VoidLux Link" if self.tray.link_running() else "Start VoidLux Link"}
+        if i == ID_LINK_OPEN:
+            ln = self.tray.link_summary()
+            return {"label": f"Open {ln['game']} in the Studio" if ln and ln.get("game") else "Open VoidLux Link page"}
+        if i == ID_LINK_LOG:
+            return {"label": "Show VoidLux Link log"}
         if i == ID_QUIT:
             return {"label": "Quit deskdriver"}
         return {"children-display": "submenu"}
@@ -98,7 +122,8 @@ class Menu(dbus.service.Object):
         return out
 
     def _node(self, i, depth):
-        kids = [ID_STATUS, ID_OPEN, ID_PAUSE, ID_RECONNECT, ID_SEP, ID_QUIT] if i == 0 and depth != 0 else []
+        link = [ID_LINK_STATUS, ID_LINK_TOGGLE, ID_LINK_OPEN, ID_LINK_LOG, ID_SEP2] if self.tray.has_link() else []
+        kids = link + [ID_STATUS, ID_OPEN, ID_PAUSE, ID_RECONNECT, ID_SEP, ID_QUIT] if i == 0 and depth != 0 else []
         children = dbus.Array([self._node(k, depth - 1) for k in kids], signature="v")
         return dbus.Struct((dbus.Int32(i), self._dict(self._props(i)), children), signature="ia{sv}av", variant_level=1)
 
@@ -165,6 +190,7 @@ class Item(dbus.service.Object):
         self.pulse = False
         self.tip = "deskdriver: off"
         self.label = "DESK OFF"
+        self.link = None
         self.on_activate = on_activate
 
     # -- properties ------------------------------------------------------------------------------
@@ -174,12 +200,12 @@ class Item(dbus.service.Object):
 
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
     def GetAll(self, iface):
-        pix = dbus.Array(_pixmap(self.state, self.pulse), signature="(iiay)")
+        pix = dbus.Array(_pixmap(self.state, self.pulse, self.link), signature="(iiay)")
         return dbus.Dictionary({
             "Category": dbus.String("ApplicationStatus"),
             "Id": dbus.String("deskdriver"),
             "Title": dbus.String("deskdriver"),
-            "Status": dbus.String("NeedsAttention" if self.state == "driving" else "Active"),
+            "Status": dbus.String("NeedsAttention" if self.state == "driving" or self.link == "building" else "Active"),
             "WindowId": dbus.Int32(0),
             "IconName": dbus.String(""),
             "IconPixmap": pix,
@@ -245,6 +271,7 @@ class Tray:
         self.menu = None
         self.last = None
         self.status_label = "deskdriver: starting"
+        self.link_label = "VoidLux Link"
         threading.Thread(target=self._loop, name="tray", daemon=True).start()
 
     def _register(self):
@@ -260,7 +287,54 @@ class Tray:
         from .auth import owner_key  # the page sets its key cookie from ?k= and drops it from the address (deskdriver/auth.py)
         subprocess.Popen(["xdg-open", "http://127.0.0.1:7777/?k=" + owner_key()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    # -- VoidLux Link -------------------------------------------------------------------------------
+    def has_link(self) -> bool:
+        return getattr(self.desk, "links", None) is not None and bool(self.desk.links.links)
+
+    def link_summary(self):
+        return self.desk.links.summary() if self.has_link() else None
+
+    def link_running(self) -> bool:
+        return self.has_link() and self.desk.links.running()
+
+    @staticmethod
+    def _link_text(ln) -> str:
+        if not ln:
+            return ""
+        host = (ln.get("server") or "").split("://")[-1].rstrip("/") or ln["name"]
+        st = ln["state"]
+        if st == "building":
+            return f"VoidLux Link: building {ln.get('game')}" + (f" ({ln['label']})" if ln.get("label") else "")
+        if st in ("waiting", "running"):
+            return f"VoidLux Link: connected to {host}, waiting for a build"
+        if st == "offline":
+            return f"VoidLux Link: cannot reach {host}" + (f" ({ln['error'][:60]})" if ln.get("error") else "")
+        if st == "starting":
+            return f"VoidLux Link: starting ({host})"
+        return "VoidLux Link: stopped" + (f": {ln['error'][:70]}" if ln.get("error") else "")
+
+    def _xdg(self, target: str):
+        subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def menu_clicked(self, i):
+        if i == ID_LINK_TOGGLE and self.has_link():
+            if self.link_running():
+                log.info("VoidLux Link stopped from the tray")
+                threading.Thread(target=self.desk.links.stop_all, daemon=True).start()
+            else:
+                log.info("VoidLux Link started from the tray")
+                self.desk.links.start_all()
+            return
+        if i == ID_LINK_OPEN:
+            ln = self.link_summary()
+            if ln and ln.get("server"):
+                self._xdg(ln["server"].rstrip("/") + (f"/studio/open/{ln['game']}" if ln.get("game") else "/link"))
+            return
+        if i == ID_LINK_LOG:
+            ln = self.link_summary()
+            if ln:
+                self._xdg(ln["log"])
+            return
         if i == ID_OPEN:
             self._open()
         elif i == ID_PAUSE:
@@ -298,23 +372,33 @@ class Tray:
                     if self.desk.paused:
                         state, label = "off", "PAUSED"
                         tip = "deskdriver: agents paused from the tray"
-                    pulse = (not self.item.pulse) if state == "driving" else False
-                    key = (state, tip, pulse, label)
+                    ln = self.link_summary()
+                    link = ln["state"] if ln else None
+                    link_text = self._link_text(ln)
+                    if link == "building" and state != "driving" and not self.desk.paused:
+                        label = f"BUILDING · {str(ln.get('game') or '')[:16]}"
+                    desk_tip = tip
+                    if link_text:
+                        tip = link_text + "\n" + tip
+                    pulse = (not self.item.pulse) if state == "driving" or link == "building" else False
+                    key = (state, tip, pulse, label, link)
                     if key != self.last:
-                        if self.status_label != tip:
-                            self.status_label = tip
+                        if self.status_label != desk_tip or self.link_label != (link_text or "VoidLux Link"):
+                            self.status_label = desk_tip
+                            self.link_label = link_text or "VoidLux Link"
                             self.desk.portal.call(self.menu.refresh, timeout=5)
                         def push():
                             changed_state = self.item.state != state
                             changed_label = self.item.label != label
-                            self.item.state, self.item.pulse, self.item.tip, self.item.label = state, pulse, tip, label
+                            changed_state = changed_state or self.item.link != link
+                            self.item.state, self.item.pulse, self.item.tip, self.item.label, self.item.link = state, pulse, tip, label, link
                             self.item.NewIcon()
                             self.item.NewAttentionIcon()
                             self.item.NewToolTip()
                             if changed_label:
                                 self.item.XAyatanaNewLabel(label, GUIDE)
                             if changed_state:
-                                self.item.NewStatus("NeedsAttention" if state == "driving" else "Active")
+                                self.item.NewStatus("NeedsAttention" if state == "driving" or link == "building" else "Active")
                         self.desk.portal.call(push, timeout=5)
                         self.last = key
             except Exception as e:  # noqa: BLE001

@@ -11,6 +11,7 @@ from http.cookies import SimpleCookie
 import json
 import logging
 import os
+import signal
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +24,7 @@ from .portal import Portal, PortalError
 from .screen import Screen
 from .indicator import Indicator
 from .tray import Tray
+from .link import Links
 
 log = logging.getLogger("desk")
 
@@ -54,6 +56,7 @@ class Desk:
         self.steps_done = 0
         self.last_step_ts = 0.0
         self.paused = False
+        self.links = None                  # VoidLux Link (deskdriver/link.py), set by main()
         self.detections = {"t": 0, "frame": 0, "items": [], "source": None}
         # while an agent holds the lease, keep the desktop from idling into a lock (a lock ends the screen share)
         self.awake = KeepAwake() if os.environ.get("DESK_KEEP_AWAKE", "1") != "0" else None
@@ -123,7 +126,13 @@ class Desk:
             self._reconnecting.release()
 
     def quit(self):
-        """Close the portal session and end the daemon (the tray's Quit, or SIGTERM)."""
+        """Stop the VoidLux Links deskd started (a build sends its work back first), close the portal session and end the
+        daemon (the tray's Quit, or SIGTERM)."""
+        try:
+            if self.links:
+                self.links.stop_all(outside=False)
+        except Exception as e:  # noqa: BLE001
+            log.warning("stopping VoidLux Link: %s", e)
         try:
             self.portal.close()
         finally:
@@ -170,6 +179,7 @@ class Desk:
             "frame_age_ms": round((time.time() - self.screen.ts) * 1000) if self.screen and self.screen.ts else None,
             "pointer": list(self.pointer), "lease": self._lease_info(), "steps": self.steps_done,
             "clipboard": self.portal.clipboard, "paused": self.paused,
+            "link": self.links.status() if self.links else [],
         }
 
     # -- leases: who may drive the input right now --------------------------------------------
@@ -463,9 +473,11 @@ header{display:flex;gap:18px;align-items:center;padding:10px 16px;background:#14
 .dot{width:12px;height:12px;border-radius:50%;background:#555}.dot.on{background:#4f8cff;box-shadow:0 0 12px #4f8cff}
 .dot.drive{background:#ff9f43;box-shadow:0 0 14px #ff9f43}b{color:#fff}img{flex:1;min-height:0;object-fit:contain;background:#000}
 small{color:#8892a8}#idle{flex:1;display:flex;align-items:center;justify-content:center;color:#8892a8;text-align:center;padding:20px}
-button{background:#26304a;color:#dfe5f1;border:1px solid #3a4766;border-radius:6px;padding:4px 10px;cursor:pointer}</style>
+button{background:#26304a;color:#dfe5f1;border:1px solid #3a4766;border-radius:6px;padding:4px 10px;cursor:pointer}
+#link{margin-left:auto}.ld{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:#555}
+.ld.waiting,.ld.running{background:#40c878}.ld.building{background:#c58aff;box-shadow:0 0 10px #c58aff}.ld.offline{background:#ff4858}.ld.starting{background:#ffc83c}</style>
 <header><span class=dot id=dot></span><span id=state>connecting</span><span id=lease></span><span id=steps></span>
-<small id=age></small><button id=show></button></header><img id=shot alt="" hidden>
+<small id=age></small><span id=link></span><button id=show></button></header><img id=shot alt="" hidden>
 <div id=idle>Nobody is driving. The screen shows here while an agent drives.<br>(Shown while idle, it shows this page inside itself, a mirror; the button shows it anyway.)</div>
 <script>
 const $=id=>document.getElementById(id);let busy=false;
@@ -474,7 +486,9 @@ const drive=s.lease||(s.frame_age_ms!=null&&s.steps>window._steps);window._steps
 $('dot').className='dot '+(s.state!=='ready'?'':drive?'drive':'on');
 $('state').innerHTML=s.state==='ready'?'<b>ready</b> '+s.screen.view.join('x'):s.state;
 $('lease').innerHTML=s.lease?'driving: <b>'+s.lease.agent+'</b> '+(s.lease.note||'')+' ('+Math.round(s.lease.expires_in)+'s)':'idle';
-$('steps').textContent='steps '+s.steps;$('age').textContent=s.frame_age_ms!=null?'frame '+s.frame_age_ms+'ms ago':'';
+$('steps').textContent='steps '+s.steps;
+const L=(s.link||[]).filter(l=>l.managed||l.state!=='stopped'),host=l=>(l.server||'').split('://').pop().split('/')[0],esc=t=>String(t??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+$('link').innerHTML=L.map(l=>'<span class="ld '+l.state+'"></span>VoidLux Link '+esc(host(l))+': <b>'+(l.state==='building'?'building '+esc(l.game)+(l.label?' ('+esc(l.label)+')':''):l.state==='waiting'||l.state==='running'?'connected':esc(l.state))+'</b>'+(l.error&&l.state!=='waiting'?' <small>'+esc(l.error.slice(0,80))+'</small>':'')).join(' &nbsp; ');$('age').textContent=s.frame_age_ms!=null?'frame '+s.frame_age_ms+'ms ago':'';
 const see=(drive||always)&&s.state==='ready';$('shot').hidden=!see;$('idle').hidden=see;
 if(see&&!busy){busy=true;const i=new Image();i.onload=()=>{$('shot').src=i.src;busy=false};i.onerror=()=>busy=false;
 i.src='/screenshot?format=jpeg&quality=70&scale=0.6&t='+Date.now();}}catch(e){$('state').textContent='deskd not reachable'}}
@@ -769,6 +783,9 @@ def main(argv=None):
     Handler.key = owner_key(create=True)  # deskdriver/auth.py: made on the first start, 0600
     Handler.hosts = {"127.0.0.1", "localhost", a.host.lower()}
     os.chmod(KEY_FILE, 0o600) if KEY_FILE.exists() else None
+    desk.links = Links()   # VoidLux Link: run and watched (deskdriver/link.py); DESK_LINK=0 only watches
+    # `desk stop` sends SIGTERM: end the way the tray's Quit does, so a link deskd started is stopped (its build's work sent back)
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=desk.quit, name="quit", daemon=True).start())
     Indicator(desk)
     Tray(desk)
     server = ThreadingHTTPServer((a.host, a.port), Handler)
@@ -787,6 +804,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     finally:
+        desk.links.stop_all(outside=False)
         desk.portal.close()
         server.shutdown()
 
