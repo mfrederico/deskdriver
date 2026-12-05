@@ -14,7 +14,9 @@ import glob
 import json
 import logging
 import os
+import re
 import signal
+import urllib.request
 import subprocess
 import threading
 import time
@@ -222,14 +224,24 @@ class Link:
                 self.next_try = time.time() + 30
 
 
+def _folders() -> list[Path]:
+    return [Path(p) for p in sorted(glob.glob(str(Path.home() / ".config" / "voidlux-link*"))) if (Path(p) / "config.json").exists()]
+
+
+SERVER_OK = re.compile(r"^(https://[a-z0-9.-]+(:\d+)?|http://(127\.0\.0\.1|localhost)(:\d+)?)$")
+CODE_OK = re.compile(r"^[A-Z0-9]{4}-[A-Z0-9]{4}$")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
 class Links:
-    """Every link on this computer, and the thread that keeps them running."""
+    """Every link on this computer, the thread that keeps them running, and pairing a new one (pair())."""
 
     def __init__(self, autostart: bool | None = None):
         if autostart is None:
             autostart = os.environ.get("DESK_LINK", "1") != "0"
-        self.links = [Link(Path(p)) for p in sorted(glob.glob(str(Path.home() / ".config" / "voidlux-link*")))
-                      if (Path(p) / "config.json").exists()]
+        self.autostart = autostart
+        self.pairing: dict = {"state": "idle"}   # idle | running | ok | failed, with the setup's output
+        self.links = [Link(p) for p in _folders()]
         for ln in self.links:
             if autostart and ln.managed:
                 if ln.live():
@@ -269,6 +281,72 @@ class Links:
 
     def running(self) -> bool:
         return any(s["state"] != "stopped" for s in self.status())
+
+    def rescan(self) -> list["Link"]:
+        """Folders that appeared since (a pairing): added, and returned."""
+        have = {ln.home for ln in self.links}
+        new = [Link(p) for p in _folders() if p not in have]
+        self.links.extend(new)
+        self.fresh()
+        return new
+
+    def pair(self, code: str, server: str = "https://voidlux.com") -> dict:
+        """Link this computer to a VoidLux with a pairing code from <server>/link: runs that server's setup (the same script as
+        the one-liner on the page: checks Node, git, Claude Code and bubblewrap, downloads the daemon, finds Godot and Blender,
+        pairs, writes start.sh) without starting it, then deskd starts and keeps it. In the background: pairing says how it goes."""
+        code, server = code.strip().upper(), server.strip().rstrip("/")
+        if not CODE_OK.match(code):
+            raise ValueError("a pairing code looks like ABCD-EFGH: make one on the VoidLux Link page")
+        if not SERVER_OK.match(server):
+            raise ValueError("the server must be https:// (plain http only to 127.0.0.1 or localhost)")
+        if self.pairing.get("state") == "running":
+            raise ValueError("a pairing is already going")
+        self.pairing = {"state": "running", "server": server, "output": "", "started": time.time()}
+        threading.Thread(target=self._pair, args=(code, server), name="link-pair", daemon=True).start()
+        return self.pairing
+
+    def _pair(self, code: str, server: str):
+        p = self.pairing
+        mtime = lambda f: (f / "config.json").stat().st_mtime if (f / "config.json").exists() else 0  # noqa: E731
+        before = {f: mtime(f) for f in _folders()}
+        try:
+            with urllib.request.urlopen(server + "/link/setup", timeout=30) as r:
+                script = r.read()
+            if not script.startswith(b"#!"):
+                raise RuntimeError(f"{server}/link/setup is not the setup script")
+            env = _path_with_tools(dict(os.environ))
+            env["VOIDLUX_LINK_NOSTART"] = "1"
+            env.pop("VOIDLUX_LINK_HOME", None)
+            proc = subprocess.Popen(["bash", "-s", "--", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, env=env, cwd=str(Path.home()))
+            proc.stdin.write(script)
+            proc.stdin.close()
+            for raw in proc.stdout:
+                p["output"] += ANSI.sub("", raw.decode(errors="replace"))
+            rc = proc.wait(timeout=600)
+            if rc != 0:
+                raise RuntimeError("the setup stopped (above)")
+            self.rescan()
+            for ln in self.links:  # the folder just paired: a new one, or one paired again (its settings changed)
+                if before.get(ln.home) == mtime(ln.home):
+                    continue
+                try:
+                    ln.server = json.loads((ln.home / "config.json").read_text()).get("server", ln.server)
+                except Exception:  # noqa: BLE001
+                    pass
+                ln.managed = ln.start_sh.exists()
+                if ln.managed:
+                    if ln.status()["state"] != "stopped":
+                        ln.stop()   # running on the old pairing: start it again on the new one
+                    ln.start()
+            p["state"] = "ok"
+            log.info("linked to %s; VoidLux Link started", server)
+        except Exception as e:  # noqa: BLE001
+            p["state"], p["error"] = "failed", str(e)
+            log.warning("pairing with %s failed: %s", server, e)
+        finally:
+            p["ended"] = time.time()
+            self.fresh()
 
     def start_all(self):
         for ln in self.links:

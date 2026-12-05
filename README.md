@@ -132,8 +132,13 @@ status page shows it in its header.
 API that Dash to Dock understands: a progress bar along the icon while an agent holds the input lease (time left),
 and a count badge with the steps executed while something is driving. Right-clicking the dock icon lists its desktop
 actions: **Reconnect screen**, **Reconnect and ask again** (`desk reconnect --forget`), **Start deskdriver** and
-**Quit deskdriver**, so the daemon can be revived without a terminal. Clicking the icon opens
-`http://127.0.0.1:7777/`, a live status page with the lease holder and a refreshing view of the screen buffer.
+**Quit deskdriver**, so the daemon can be revived without a terminal. Clicking the icon runs `desk open`
+(`Exec=<venv>/bin/desk open`): it starts deskd when it is not running, then opens `http://127.0.0.1:7777/` with the key.
+That page leads with VoidLux Link: when this computer is not linked yet, it asks for a pairing code (made on
+voidlux.com/link) and links it right there (it runs that server's setup script, the same as the one-liner, without
+starting it, then deskd starts the link and keeps it); when it is linked, each link's state, Start/Stop, and the game it
+builds. Below that, the lease holder and a view of the screen buffer while an agent drives. The same through HTTP:
+`GET /link`, `POST /link/pair {code, server}`, `POST /link/start`, `POST /link/stop`.
 
 ## The reflex layer: playing games
 

@@ -50,6 +50,25 @@ def cmd_start(a, c):
     print("still connecting; check `desk status`")
 
 
+def cmd_open(a, c):
+    """What the dock icon runs: start deskd when it is not running, then open its page (VoidLux Link first, then the desk) with
+    the owner key, which the page keeps as a cookie."""
+    if not _running_pid():
+        os.makedirs(STATE_DIR, exist_ok=True)
+        logf = open(LOG_FILE, "ab")
+        p = subprocess.Popen([sys.executable, "-m", "deskdriver.daemon"], stdout=logf, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        open(PID_FILE, "w").write(str(p.pid))
+        for _ in range(40):  # up as soon as it answers /health; the screen connects on its own
+            time.sleep(0.25)
+            try:
+                c._req("GET", "/health")
+                break
+            except Exception:  # noqa: BLE001
+                continue
+    subprocess.Popen(["xdg-open", f"http://127.0.0.1:7777/?k={owner_key()}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def cmd_stop(a, c):
     pid = _running_pid()
     if not pid:
@@ -180,6 +199,7 @@ def main(argv=None):
     s.add_argument("daemon_args", nargs="*", help="passed to deskd, e.g. --max-width 1280 --cursor hidden")
     s.set_defaults(fn=cmd_start)
     sub.add_parser("stop", help="stop the daemon").set_defaults(fn=cmd_stop)
+    sub.add_parser("open", help="start the daemon if needed and open its page (VoidLux Link and the desk)").set_defaults(fn=cmd_open)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     s = sub.add_parser("shot", help="save a screenshot"); s.add_argument("out", nargs="?", default="shot.png")
     s.add_argument("--scale", type=float); s.add_argument("--region", help="x,y,w,h in view pixels")

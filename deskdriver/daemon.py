@@ -179,7 +179,7 @@ class Desk:
             "frame_age_ms": round((time.time() - self.screen.ts) * 1000) if self.screen and self.screen.ts else None,
             "pointer": list(self.pointer), "lease": self._lease_info(), "steps": self.steps_done,
             "clipboard": self.portal.clipboard, "paused": self.paused,
-            "link": self.links.status() if self.links else [],
+            "link": self.links.status() if self.links else [], "pairing": self.links.pairing if self.links else None,
         }
 
     # -- leases: who may drive the input right now --------------------------------------------
@@ -474,10 +474,24 @@ header{display:flex;gap:18px;align-items:center;padding:10px 16px;background:#14
 .dot.drive{background:#ff9f43;box-shadow:0 0 14px #ff9f43}b{color:#fff}img{flex:1;min-height:0;object-fit:contain;background:#000}
 small{color:#8892a8}#idle{flex:1;display:flex;align-items:center;justify-content:center;color:#8892a8;text-align:center;padding:20px}
 button{background:#26304a;color:#dfe5f1;border:1px solid #3a4766;border-radius:6px;padding:4px 10px;cursor:pointer}
-#link{margin-left:auto}.ld{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:#555}
+#lk{padding:12px 16px;background:#10141e;border-bottom:1px solid #26304a}#lk h2{margin:0 0 6px;font-size:17px}#lk p{margin:0 0 6px;color:#aab3c8}
+#lk ol{margin:6px 0;padding-left:20px;line-height:2}#lk a{color:#c58aff}#lk input{background:#0b0e14;color:#fff;border:1px solid #3a4766;border-radius:6px;padding:5px 8px;font:15px ui-monospace,monospace}
+#lkCode{width:8em;text-transform:uppercase;letter-spacing:.08em}.go{background:#c58aff;color:#120d1c;border:0;font-weight:700}
+#lk pre{max-height:220px;overflow:auto;background:#0b0e14;border:1px solid #26304a;border-radius:6px;padding:8px;font-size:12px;white-space:pre-wrap;margin:8px 0 0}
+#lk summary{cursor:pointer;color:#8892a8;margin-top:4px}.lrow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:3px 0}.lrow small{color:#8892a8}
+.ld{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:#555}
 .ld.waiting,.ld.running{background:#40c878}.ld.building{background:#c58aff;box-shadow:0 0 10px #c58aff}.ld.offline{background:#ff4858}.ld.starting{background:#ffc83c}</style>
 <header><span class=dot id=dot></span><span id=state>connecting</span><span id=lease></span><span id=steps></span>
-<small id=age></small><span id=link></span><button id=show></button></header><img id=shot alt="" hidden>
+<small id=age></small><button id=show></button></header>
+<section id=lk><div id=lkRows></div>
+<div id=lkPair hidden><h2 id=lkHead>Link this computer to VoidLux</h2>
+<p id=lkWhy>VoidLux then builds your games here, with your own Claude Code, in a sandbox. deskdriver keeps the link running and shows it in the tray.</p>
+<ol><li>Open <a id=lkPage href="https://voidlux.com/link" target=_blank rel=noopener>voidlux.com/link</a>, sign in, and press <b>Make a pairing code</b>.</li>
+<li>Paste the code here: <input id=lkCode placeholder="ABCD-EFGH" maxlength=9 autocomplete=off spellcheck=false> <button id=lkGo class=go>Link this computer</button></li></ol>
+<details><summary>Another VoidLux server</summary><input id=lkServer value="https://voidlux.com" spellcheck=false size=32></details>
+<pre id=lkOut hidden></pre></div>
+<details id=lkMore hidden><summary>Link another VoidLux, or this one again</summary></details></section>
+<img id=shot alt="" hidden>
 <div id=idle>Nobody is driving. The screen shows here while an agent drives.<br>(Shown while idle, it shows this page inside itself, a mirror; the button shows it anyway.)</div>
 <script>
 const $=id=>document.getElementById(id);let busy=false;
@@ -487,11 +501,31 @@ $('dot').className='dot '+(s.state!=='ready'?'':drive?'drive':'on');
 $('state').innerHTML=s.state==='ready'?'<b>ready</b> '+s.screen.view.join('x'):s.state;
 $('lease').innerHTML=s.lease?'driving: <b>'+s.lease.agent+'</b> '+(s.lease.note||'')+' ('+Math.round(s.lease.expires_in)+'s)':'idle';
 $('steps').textContent='steps '+s.steps;
-const L=(s.link||[]).filter(l=>l.managed||l.state!=='stopped'),host=l=>(l.server||'').split('://').pop().split('/')[0],esc=t=>String(t??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
-$('link').innerHTML=L.map(l=>'<span class="ld '+l.state+'"></span>VoidLux Link '+esc(host(l))+': <b>'+(l.state==='building'?'building '+esc(l.game)+(l.label?' ('+esc(l.label)+')':''):l.state==='waiting'||l.state==='running'?'connected':esc(l.state))+'</b>'+(l.error&&l.state!=='waiting'?' <small>'+esc(l.error.slice(0,80))+'</small>':'')).join(' &nbsp; ');$('age').textContent=s.frame_age_ms!=null?'frame '+s.frame_age_ms+'ms ago':'';
+link(s.link||[],s.pairing||{});
 const see=(drive||always)&&s.state==='ready';$('shot').hidden=!see;$('idle').hidden=see;
 if(see&&!busy){busy=true;const i=new Image();i.onload=()=>{$('shot').src=i.src;busy=false};i.onerror=()=>busy=false;
 i.src='/screenshot?format=jpeg&quality=70&scale=0.6&t='+Date.now();}}catch(e){$('state').textContent='deskd not reachable'}}
+// VoidLux Link: a row per link with its state and buttons; the pairing form when none is set up (or asked for again)
+let lkSig='',asked=false;const esc=t=>String(t??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';'),host=l=>(l.server||'').split('://').pop().split('/')[0];
+function link(all,pr){const L=all.filter(l=>l.managed||l.state!=='stopped'),on=L.some(l=>l.state!=='stopped');
+ const word=l=>l.state==='building'?'building <b>'+esc(l.game)+'</b>'+(l.label?' ('+esc(l.label)+')':''):l.state==='waiting'||l.state==='running'?'<b>connected</b>, waiting for a build':l.state==='offline'?'<b>cannot reach VoidLux</b>':l.state==='starting'?'starting…':'<b>stopped</b>';
+ const html=L.map(l=>'<div class=lrow><span class="ld '+l.state+'"></span><span>VoidLux Link · '+esc(host(l))+': '+word(l)+'</span>'
+  +(l.error&&l.state!=='waiting'&&l.state!=='building'?'<small>'+esc(l.error.slice(0,120))+'</small>':'')
+  +(l.state==='building'&&l.game?'<a href="'+esc(l.server)+'/studio/open/'+esc(l.game)+'" target=_blank rel=noopener>Open in the Studio</a>':'')
+  +(l.run_by==='outside'?'<small>(started outside deskdriver)</small>':'')+(l.version?'<small>v'+esc(l.version)+'</small>':'')+'</div>').join('')
+  +(L.length?'<div class=lrow>'+(on?'<button data-lk=stop>Stop VoidLux Link</button>':'<button data-lk=start class=go>Start VoidLux Link</button>')+'</div>':'');
+ if(html!==lkSig){lkSig=html;$('lkRows').innerHTML=html;}
+ const pairing=pr.state==='running'||pr.state==='failed'||(pr.state==='ok'&&Date.now()/1000-(pr.ended||0)<30);
+ $('lkPair').hidden=!(L.length===0||asked||pairing);$('lkMore').hidden=L.length===0||asked||pairing;
+ $('lkHead').textContent=L.length?'Link to another VoidLux, or pair this one again':'Link this computer to VoidLux';
+ const out=$('lkOut');if(pr.output!==undefined&&pr.state!=='idle'){out.hidden=false;const t=pr.output+(pr.state==='failed'?'\\n✗ '+(pr.error||'it failed'):pr.state==='ok'?'\\n✓ Linked. deskdriver starts VoidLux Link and keeps it running.':'');if(out.textContent!==t){out.textContent=t;out.scrollTop=1e9;}}
+ $('lkGo').disabled=pr.state==='running';$('lkGo').textContent=pr.state==='running'?'Linking…':'Link this computer';}
+$('lkMore').addEventListener('toggle',()=>{if($('lkMore').open){asked=true;$('lkMore').open=false;}});
+$('lkServer').oninput=()=>{const v=$('lkServer').value.trim().replace(/[/]+$/,'');$('lkPage').href=v+'/link';$('lkPage').textContent=v.split('://').pop()+'/link';};
+async function lkPost(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j;}
+$('lkGo').onclick=async()=>{try{await lkPost('/link/pair',{code:$('lkCode').value,server:$('lkServer').value});tick();}catch(e){const o=$('lkOut');o.hidden=false;o.textContent='✗ '+e.message;}};
+$('lkCode').addEventListener('keydown',e=>{if(e.key==='Enter')$('lkGo').click();});
+$('lkRows').onclick=async e=>{const b=e.target.closest('[data-lk]');if(!b)return;b.disabled=true;try{await lkPost('/link/'+b.dataset.lk);}catch(x){const o=$('lkOut');o.hidden=false;o.textContent='✗ '+x.message;}setTimeout(tick,600);};
 let always=location.search.includes('live');const say=()=>$('show').textContent=always?'Show the screen only while driving':'Show the screen now';
 $('show').onclick=()=>{always=!always;say();tick()};say();
 if(location.search.includes('live')){$('shot').src='/stream?scale=0.6';busy=true;}
@@ -626,6 +660,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u.path == "/status":
             return self._run(lambda: self._json({"ok": True, **self.desk.status()}))
+        if u.path == "/link":
+            return self._run(lambda: self._json({"ok": True, "link": self.desk.links.status(), "pairing": self.desk.links.pairing}))
         if u.path == "/clipboard":
             return self._run(lambda: self._json({"ok": True, "text": self.desk.portal.read_clipboard()}))
         if u.path == "/detections":
@@ -708,7 +744,17 @@ class Handler(BaseHTTPRequestHandler):
         def go():
             body = self._body()
             agent = body.get("agent") or q.get("agent") or self.headers.get("X-Desk-Agent")
-            if u.path == "/step":
+            links = self.desk.links
+            if u.path == "/link/pair":  # {code, server}: link this computer to a VoidLux (deskdriver/link.py Links.pair)
+                links.pair(str(body.get("code", "")), str(body.get("server") or "https://voidlux.com"))
+                self._json({"ok": True, "link": links.status(), "pairing": links.pairing})
+            elif u.path == "/link/start":
+                links.start_all()
+                self._json({"ok": True, "link": links.status()})
+            elif u.path == "/link/stop":  # a build sends its work back first: answered at once, it stops in the background
+                threading.Thread(target=links.stop_all, name="link-stop", daemon=True).start()
+                self._json({"ok": True})
+            elif u.path == "/step":
                 step = {k: v for k, v in body.items() if k != "agent"}
                 self._json({"ok": True, "results": self.desk.run_steps([step], agent)})
             elif u.path == "/steps":
