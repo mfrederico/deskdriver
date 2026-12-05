@@ -38,7 +38,7 @@ MARK = os.path.join(os.path.dirname(__file__), "icons", "voidlux.png")
 _mark = None
 
 
-def _pixmap(state: str, pulse: bool, link: str | None = None) -> list:
+def _pixmap(state: str, pulse: bool, link: str | None = None, blink: bool | None = None) -> list:
     """An ARGB32 (network byte order) pixmap of the VoidLux mark and the state's dot, as the SNI spec wants: [(w, h, bytes)]."""
     global _mark
     s = SIZE * 4  # draw big, shrink for smooth edges
@@ -57,12 +57,13 @@ def _pixmap(state: str, pulse: bool, link: str | None = None) -> list:
         fill = (255, 220, 120, 255) if state == "driving" and pulse else COLORS[state] + (255,)
         d.ellipse((cx - r - 2 * k, cy - r - 2 * k, cx + r + 2 * k, cy + r + 2 * k), fill=(8, 10, 16, 255))
         d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
-    if link in LINK_COLORS:  # VoidLux Link: a dot at the upper left (purple and bigger on the pulse while it builds)
+    if link in LINK_COLORS:  # VoidLux Link: a dot at the upper left; it blinks (bright and big, then dim) while the builder works
         d = ImageDraw.Draw(im)
         k = s / 64
-        r = (12 if link == "building" and pulse else 9) * k
+        r = (12 if blink else 9) * k
         cx, cy = 13 * k, 13 * k
-        fill = (230, 200, 255, 255) if link == "building" and pulse else LINK_COLORS[link] + (255,)
+        c = LINK_COLORS[link]
+        fill = (tuple(min(255, v + 70) for v in c) + (255,)) if blink else (tuple(v * 2 // 5 for v in c) + (255,)) if blink is False else c + (255,)
         d.ellipse((cx - r - 2 * k, cy - r - 2 * k, cx + r + 2 * k, cy + r + 2 * k), fill=(8, 10, 16, 255))
         d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
     im = im.resize((SIZE, SIZE), Image.LANCZOS)
@@ -191,6 +192,7 @@ class Item(dbus.service.Object):
         self.tip = "deskdriver: off"
         self.label = "DESK OFF"
         self.link = None
+        self.blink = None
         self.on_activate = on_activate
 
     # -- properties ------------------------------------------------------------------------------
@@ -200,7 +202,7 @@ class Item(dbus.service.Object):
 
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
     def GetAll(self, iface):
-        pix = dbus.Array(_pixmap(self.state, self.pulse, self.link), signature="(iiay)")
+        pix = dbus.Array(_pixmap(self.state, self.pulse, self.link, self.blink), signature="(iiay)")
         return dbus.Dictionary({
             "Category": dbus.String("ApplicationStatus"),
             "Id": dbus.String("deskdriver"),
@@ -304,7 +306,8 @@ class Tray:
         host = (ln.get("server") or "").split("://")[-1].rstrip("/") or ln["name"]
         st = ln["state"]
         if st == "building":
-            return f"VoidLux Link: building {ln.get('game')}" + (f" ({ln['label']})" if ln.get("label") else "")
+            act = (ln.get("act") or {}).get("what") if ln.get("working") else ""
+            return f"VoidLux Link: building {ln.get('game')}" + (f" ({ln['label']})" if ln.get("label") else "") + (f" · {act}" if act else "")
         if st in ("waiting", "running"):
             return f"VoidLux Link: connected to {host}, waiting for a build"
         if st == "offline":
@@ -374,13 +377,16 @@ class Tray:
                     ln = self.link_summary()
                     link = ln["state"] if ln else None
                     link_text = self._link_text(ln)
+                    working = bool(ln and ln.get("working"))
                     if link == "building" and state != "driving" and not self.desk.paused:
-                        label = f"BUILDING · {str(ln.get('game') or '')[:16]}"
+                        what = str((ln.get("act") or {}).get("what") or "") if working else ""
+                        label = f"BUILDING · {what[:16]}" if what else f"BUILDING · {str(ln.get('game') or '')[:16]}"
                     desk_tip = tip
                     if link_text:
                         tip = link_text + "\n" + tip
-                    pulse = (not self.item.pulse) if state == "driving" or link == "building" else False
-                    key = (state, tip, pulse, label, link)
+                    pulse = (not self.item.pulse) if state == "driving" or working else False
+                    blink = pulse if working else None   # the link's dot blinks only while the builder works
+                    key = (state, tip, pulse, label, link, blink)
                     if key != self.last:
                         if self.status_label != desk_tip or self.link_label != (link_text or "VoidLux Link"):
                             self.status_label = desk_tip
@@ -391,6 +397,7 @@ class Tray:
                             changed_label = self.item.label != label
                             changed_state = changed_state or self.item.link != link
                             self.item.state, self.item.pulse, self.item.tip, self.item.label, self.item.link = state, pulse, tip, label, link
+                            self.item.blink = blink
                             self.item.NewIcon()
                             self.item.NewAttentionIcon()
                             self.item.NewToolTip()

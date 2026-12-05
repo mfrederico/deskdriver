@@ -123,6 +123,15 @@ class Link:
         except Exception:  # noqa: BLE001
             return None
 
+    @staticmethod
+    def _working(d) -> bool:
+        """The builder is doing something now: a tool runs (Blender, a Godot export…) or it did something in the last 4 s."""
+        act = (d or {}).get("act")
+        if not act or (d or {}).get("state") != "building":
+            return False
+        age = _iso_age(act.get("at"))
+        return age < 4 or (bool(act.get("running")) and age < 600)
+
     def ours(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
@@ -139,7 +148,7 @@ class Link:
         return {"name": self.name, "server": self.server or (d or {}).get("server", ""), "state": state,
                 "game": (d or {}).get("game"), "label": (d or {}).get("label"), "since": (d or {}).get("since"),
                 "error": (d or {}).get("error") or (None if running else self.error), "last": (d or {}).get("last"),
-                "version": (d or {}).get("version"), "pid": (self.proc.pid if self.ours() else (d or {}).get("pid")),
+                "version": (d or {}).get("version"), "act": (d or {}).get("act"), "working": self._working(d), "pid": (self.proc.pid if self.ours() else (d or {}).get("pid")),
                 "run_by": by, "managed": self.managed, "wanted": self.want, "log": str(self.log_path)}
 
     # -- running it -----------------------------------------------------------------------------------
