@@ -40,17 +40,33 @@ def _opts(d: dict | None = None) -> dbus.Dictionary:
     return dbus.Dictionary(d or {}, signature="sv")
 
 
+_loop_lock = threading.Lock()
+_loop_thread: threading.Thread | None = None
+_ui_bus = None
+
+
+def _main_loop():
+    """The one GLib main loop of the process, on its own thread, with dbus-python's main loop set once. Every Portal (and
+    the tray) uses it: a second loop thread on the same default context, with the D-Bus main loop set again, made libdbus
+    dispatch from two threads at once (deskd segfaulted in libdbus, or ate memory until the OOM killer came, while it kept
+    trying to reconnect a locked screen)."""
+    global _loop_thread
+    with _loop_lock:
+        if _loop_thread is None:
+            dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+            dbus.mainloop.glib.threads_init()
+            _loop_thread = threading.Thread(target=GLib.MainLoop().run, name="glib-loop", daemon=True)
+            _loop_thread.start()
+        return _loop_thread
+
+
 class Portal:
     """Owns a GLib main loop thread, the portal session and the virtual devices."""
 
     def __init__(self, cursor_mode: str = "embedded", source_type: str = "monitor"):
-        dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
-        dbus.mainloop.glib.threads_init()
         self.cursor_mode = CURSOR_MODES[cursor_mode]
         self.source_type = SOURCE_TYPES[source_type]
-        self.loop = GLib.MainLoop()
-        self.thread = threading.Thread(target=self.loop.run, name="glib-loop", daemon=True)
-        self.thread.start()
+        self.thread = _main_loop()
         self.bus: dbus.Bus | None = None
         self.session: dbus.ObjectPath | None = None
         self.stream_id: int | None = None
@@ -178,6 +194,37 @@ class Portal:
             log.debug("close: %s", e)
         self.session = None
         self.state = "closed"
+
+    def reset(self):
+        """Start over with a fresh portal connection (what a restarted deskd does, and what gets a share back after the portal
+        refused one): the session closed and the private bus dropped, on the loop thread; the next open() makes a new one."""
+        def drop():
+            bus, self.bus = self.bus, None
+            if bus is not None:
+                if self.session is not None:
+                    try:
+                        dbus.Interface(bus.get_object(BUS_NAME, self.session), IFACE_SESSION).Close()
+                    except Exception as e:  # noqa: BLE001
+                        log.debug("close: %s", e)
+                try:
+                    bus.close()
+                except Exception as e:  # noqa: BLE001
+                    log.debug("bus close: %s", e)
+        self.call(drop)
+        self.session, self.stream_id, self.pw_fd = None, None, None
+        self.clipboard, self.devices, self.state = False, 0, "init"
+
+    def ui_bus(self):
+        """A session bus connection of its own for the tray and the dock badge, kept for the life of the process: reset() drops
+        the portal's, and what is exported on it would go with it."""
+        global _ui_bus
+        if _ui_bus is None:
+            def make():
+                global _ui_bus
+                if _ui_bus is None:
+                    _ui_bus = dbus.SessionBus(private=True)
+            self.call(make)
+        return _ui_bus
 
     def _closed(self, *_):
         log.warning("the desktop closed the session")

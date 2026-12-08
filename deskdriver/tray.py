@@ -163,7 +163,7 @@ class Menu(dbus.service.Object):
 
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
     def Get(self, iface, prop):
-        return self.GetAll(iface)[prop]
+        return self.GetAll(iface).get(prop, dbus.String(""))   # an optional property we do not set (IconAccessibleDesc...)
 
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
     def GetAll(self, iface):
@@ -198,7 +198,7 @@ class Item(dbus.service.Object):
     # -- properties ------------------------------------------------------------------------------
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
     def Get(self, iface, prop):
-        return self.GetAll(iface)[prop]
+        return self.GetAll(iface).get(prop, dbus.String(""))   # an optional property we do not set (IconAccessibleDesc...)
 
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
     def GetAll(self, iface):
@@ -277,7 +277,7 @@ class Tray:
         threading.Thread(target=self._loop, name="tray", daemon=True).start()
 
     def _register(self):
-        bus = self.desk.portal.bus
+        bus = self.desk.portal.ui_bus()   # not the portal's: a reconnect drops that one
         self.menu = Menu(bus, self)
         self.item = Item(bus, self._open)
         bus.get_object(WATCHER, "/StatusNotifierWatcher").RegisterStatusNotifierItem(
@@ -367,8 +367,8 @@ class Tray:
         while True:
             try:
                 if self.item is None:
-                    if self.desk.portal.bus is not None:
-                        self.desk.portal.call(self._register)
+                    self.desk.portal.ui_bus()
+                    self.desk.portal.call(self._register)
                 else:
                     state, tip, label = self._state()
                     if self.desk.paused:

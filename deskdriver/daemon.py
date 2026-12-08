@@ -110,12 +110,7 @@ class Desk:
                 tries += 1
                 try:
                     if tries > 2:
-                        try:
-                            self.portal.close()
-                        except Exception:  # noqa: BLE001
-                            pass
-                        self.portal = Portal(**self.portal_args)
-                        self.portal.on_closed = self._reconnect     # the portal calls it on a thread of its own
+                        self.portal.reset()     # a fresh portal connection, on the one GLib loop (not a new Portal and loop)
                     log.info("reconnecting (try %d)", tries)
                     self.connect()
                     log.info("reconnected after %d tries", tries)

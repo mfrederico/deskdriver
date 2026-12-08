@@ -37,8 +37,9 @@ class Indicator:
         threading.Thread(target=self._loop, name="indicator", daemon=True).start()
 
     def _ensure(self):
-        if self.entry is None and self.desk.portal.bus is not None:
-            self.entry = self.desk.portal.call(lambda: LauncherEntry(self.desk.portal.bus))
+        if self.entry is None:
+            bus = self.desk.portal.ui_bus()   # not the portal's: a reconnect drops that one
+            self.entry = self.desk.portal.call(lambda: LauncherEntry(bus))
 
     def state(self) -> dict:
         lease = self.desk._lease_info()
